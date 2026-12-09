@@ -45,6 +45,29 @@ def _asset(**kw):
 
 
 # --- Crypto ---
+def crypto_addresses(cfg):
+    """(btc_addresses, eth_addresses): config.json extras plus every address
+    the Shakepay export shows coins being sent to, deduplicated."""
+    sent = shakepay.get_withdrawal_addresses(cfg["shakepay_csv_path"])
+    btc = tuple(dict.fromkeys(list(cfg["btc_addresses"]) + sent["btc"]))
+    eth = {}
+    for addr in ([cfg["eth_address"]] if cfg["eth_address"] else []) + sent["eth"]:
+        eth.setdefault(addr.lower(), addr)  # ETH addresses are case-insensitive
+    return btc, tuple(eth.values())
+
+
+def _eth_balances(addresses):
+    """(eth, steth) summed over addresses; each None when every fetch failed."""
+    eth = steth = None
+    for address in addresses:
+        e, s = ethereum.get_balances(address)
+        if e is not None:
+            eth = (eth or 0) + e
+        if s is not None:
+            steth = (steth or 0) + s
+    return eth, steth
+
+
 def _build_crypto(cfg, state, out):
     adjustments = state["crypto_adjustments"]
     watch_ids = [
@@ -55,10 +78,16 @@ def _build_crypto(cfg, state, out):
     ))
     coin_prices = prices.get_crypto_prices(coin_ids) or {}
 
-    btc_balance = bitcoin.get_balance(tuple(cfg["btc_addresses"]))
-    eth_balance, steth_balance = ethereum.get_balances(cfg["eth_address"])
-    btc_basis = shakepay.get_cost_basis(cfg["shakepay_csv_path"], "BTC")
-    eth_basis = shakepay.get_cost_basis(cfg["shakepay_csv_path"], "ETH")
+    sp_path = cfg["shakepay_csv_path"]
+    btc_addresses, eth_addresses = crypto_addresses(cfg)
+    btc_balance = bitcoin.get_balance(btc_addresses)
+    eth_balance, steth_balance = _eth_balances(eth_addresses)
+    # Bought but not yet withdrawn: cost is already in the Shakepay basis, so
+    # the coins must count too or P&L understates.
+    btc_on_sp = shakepay.get_held_on_shakepay(sp_path, "BTC")
+    eth_on_sp = shakepay.get_held_on_shakepay(sp_path, "ETH")
+    btc_basis = shakepay.get_cost_basis(sp_path, "BTC")
+    eth_basis = shakepay.get_cost_basis(sp_path, "ETH")
 
     def coin_price(coin_id):
         p = coin_prices.get(coin_id) or {}
@@ -71,10 +100,10 @@ def _build_crypto(cfg, state, out):
             return None
         return (source_basis["cad_spent"] if source_basis else 0) + adj.get("cost_cad", 0)
 
-    # BTC: on-chain across btc_addresses + manual adjustment.
+    # BTC: on-chain across all addresses + still on Shakepay + manual adjustment.
     adj = adjustments.get("bitcoin", {})
-    fetch_failed = bool(cfg["btc_addresses"]) and btc_balance is None
-    qty = (btc_balance or 0) + adj.get("quantity", 0)
+    fetch_failed = bool(btc_addresses) and btc_balance is None
+    qty = (btc_balance or 0) + btc_on_sp + adj.get("quantity", 0)
     cad_p, usd_p, chg = coin_price("bitcoin")
     out.append(_asset(
         id="crypto:bitcoin", name="Bitcoin", symbol="BTC",
@@ -82,21 +111,21 @@ def _build_crypto(cfg, state, out):
         cost_cad=crypto_cost(btc_basis, adj, fetch_failed),
         price_cad=cad_p, price_usd=usd_p, value_cad=qty * (cad_p or 0),
         change_24h_pct=chg,
-        extra={"coin_id": "bitcoin", "onchain": btc_balance, "adjustment": adj,
+        extra={"coin_id": "bitcoin", "onchain": btc_balance, "on_shakepay": btc_on_sp,
+               "addresses": len(btc_addresses), "adjustment": adj,
                "basis": btc_basis, "fetch_failed": fetch_failed},
     ))
 
     # ETH: on-chain ETH + stETH (rebases, so balance includes staking rewards)
-    # + manual adjustment. One row; stETH breakdown kept in extra.
+    # + still on Shakepay + manual adjustment. One row; breakdown kept in extra.
     adj = adjustments.get("ethereum", {})
-    fetch_failed = bool(cfg["eth_address"]) and eth_balance is None and steth_balance is None
-    qty = (eth_balance or 0) + (steth_balance or 0) + adj.get("quantity", 0)
+    fetch_failed = bool(eth_addresses) and eth_balance is None and steth_balance is None
+    qty = (eth_balance or 0) + (steth_balance or 0) + eth_on_sp + adj.get("quantity", 0)
     eth_cad, eth_usd, eth_chg = coin_price("ethereum")
     steth_cad, _, _ = coin_price("staked-ether")
     value = (
-        (eth_balance or 0) * (eth_cad or 0)
+        ((eth_balance or 0) + eth_on_sp + adj.get("quantity", 0)) * (eth_cad or 0)
         + (steth_balance or 0) * (steth_cad or eth_cad or 0)
-        + adj.get("quantity", 0) * (eth_cad or 0)
     )
     out.append(_asset(
         id="crypto:ethereum", name="Ethereum (incl. stETH)", symbol="ETH",
@@ -105,6 +134,7 @@ def _build_crypto(cfg, state, out):
         price_cad=eth_cad, price_usd=eth_usd, value_cad=value,
         change_24h_pct=eth_chg,
         extra={"coin_id": "ethereum", "onchain": eth_balance, "steth": steth_balance,
+               "on_shakepay": eth_on_sp, "addresses": len(eth_addresses),
                "steth_price_cad": steth_cad, "adjustment": adj, "basis": eth_basis,
                "fetch_failed": fetch_failed},
     ))
@@ -207,17 +237,43 @@ def _build_metals(cfg, usd_cad, out):
             change_intraday_pct=pct(refs.get("last"), refs.get("open")),
             change_overnight_pct=pct(refs.get("open"), refs.get("previous_close")),
             extra={"futures_symbol": prices.METAL_FUTURES.get(api_symbol),
-                   "avg_cost_per_oz": pos["avg_cost_per_oz"]},
+                   "avg_cost_per_oz": pos["avg_cost_per_oz"],
+                   "missing_cost_rows": pos["missing_cost_rows"]},
         ))
 
 
 # --- Cash ---
+def cash_accounts(cfg, state):
+    """(accounts, stale): current Wealthsimple cash per account (rebuilt from
+    the exports) plus the manual 'other cash' figure; stale = accounts only
+    seen in older exports, whose balances are therefore out of date. Accounts
+    the user marked closed are left out of both."""
+    accounts, stale = [], []
+    closed = set(state.get("closed_cash_accounts") or [])
+    ws = wealthsimple.load_cash(cfg["ws_cash_csv_path"])
+    if ws is not None:
+        for _, r in ws.iterrows():
+            if r.get("account_id") in closed:
+                continue
+            row = {"account": r["account"], "account_id": r.get("account_id"),
+                   "balance_cad": float(r["balance_cad"]), "as_of": r["as_of"]}
+            if not r["current"]:
+                stale.append(row)
+            elif abs(row["balance_cad"]) >= 0.005:
+                accounts.append(row)
+    manual = state["cash_cad"] if state["cash_cad"] is not None else cfg["cash_cad"]
+    if manual:
+        accounts.append({"account": "Other (manual)", "balance_cad": float(manual), "as_of": None})
+    return accounts, stale
+
+
 def _build_cash(cfg, state, out):
-    cash = state["cash_cad"] if state["cash_cad"] is not None else cfg["cash_cad"]
+    accounts, stale = cash_accounts(cfg, state)
+    cash = sum(a["balance_cad"] for a in accounts)
     out.append(_asset(
-        id="cash", name="Cash (WS Chequing)", symbol="CAD", asset_class=CLASS_CASH,
+        id="cash", name="Cash", symbol="CAD", asset_class=CLASS_CASH,
         kind="cash", quantity=cash, unit="CAD", cost_cad=cash, price_cad=1.0,
-        value_cad=cash,
+        value_cad=cash, extra={"accounts": accounts, "stale": stale},
     ))
 
 

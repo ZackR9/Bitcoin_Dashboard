@@ -31,6 +31,9 @@ DEFAULT_STATE = {
     # {coin_id: {"quantity": float, "cost_cad": float}} — added on top of
     # on-chain balances / Shakepay basis for coins those sources don't cover.
     "crypto_adjustments": {},
+    # Wealthsimple account ids (ws_cash.csv account_id) the user marked closed
+    # or not worth tracking: left out of cash and no longer flagged as stale.
+    "closed_cash_accounts": [],
 }
 
 

@@ -67,7 +67,7 @@ if tx.empty:
         "date/price/quantity when you purchase an asset."
     )
 else:
-    st.dataframe(tx, use_container_width=True, hide_index=True)
+    st.dataframe(tx, width="stretch", hide_index=True)
 
 st.warning(
     "⚠️ If you purchased crypto on other exchanges before Shakepay, add those via "

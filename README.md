@@ -16,9 +16,9 @@ Pages:
   unrealized P&L), tax notes, and **Record a buy** — time-stamps
   date/price/quantity into the transactions ledger (your tax record) *and*
   updates holdings.
-- **Manage Data** — everything editable from any device: cash balance, holdings
-  table, Wealthsimple/Shakepay export uploads, metal purchases, crypto
-  adjustments, watchlist, transactions ledger.
+- **Manage Data** — everything editable from any device: one uploader for all
+  exports, cash, holdings table, metal purchases, crypto adjustments,
+  watchlist, transactions ledger.
 - **Tax** — capital-property summary (crypto + metals), per-asset ACB/gain, and
   the buy ledger. TFSA/FHSA holdings are tax-sheltered and excluded.
 
@@ -48,6 +48,25 @@ streamlit run app.py
 
 Without a `DATA_DIR` env var, data files are looked up in the repo root.
 
+## Updating your data
+
+1. Download fresh exports:
+   - **Wealthsimple** → Activity → Export (any date range; a year-to-date
+     export is fine, older ones stay archived).
+   - **Shakepay** → crypto transactions export (always full history).
+2. Import them, either way:
+   - **App:** Manage Data → *Import exports* (works from the phone), or
+   - **PC:** `py import_exports.py %USERPROFILE%\Downloads\*.csv`
+     (standard library only; unrelated CSVs are skipped).
+3. Delete the downloads. Everything the app needs is now under `data/`.
+
+Holdings and cash are rebuilt from **all** archived Wealthsimple exports:
+overlapping exports are matched row by row (older exports date trades by
+settlement day, newer ones by trade day), so never delete
+`data/exports/wealthsimple/`. Bitcoin/Ethereum addresses, coins still on
+Shakepay and crypto cost basis all come from the Shakepay export. Only
+metals and "other cash" are entered by hand.
+
 ## Phone access (Tailscale)
 
 1. Install [Tailscale](https://tailscale.com/download) on the PC and on your
@@ -68,30 +87,40 @@ record buys anywhere.
 {
   "api_settings": { "refresh_interval": 300 },
   "crypto": {
-    "btc_addresses": ["bc1..."],
+    "btc_addresses": ["bc1... (extra addresses not in the Shakepay export)"],
     "eth_address": "0x..."
-  }
+  },
+  "stocks": { "symbol_overrides": { "ABC": "ABC.V" } }
 }
 ```
 
-File paths (`crypto.shakepay_csv_path`, `stocks.holdings_csv_path`,
-`metals.purchases_csv_path`) can be overridden but default to the files below
-inside `data/`. The legacy `data_sources` shape (single `ledger_address`) and
-`cash.chequing_cad` still load.
+Optional: addresses are read from the Shakepay export automatically, so
+`btc_addresses` only needs wallets Shakepay never sent to. `symbol_overrides`
+fixes the rare ticker the US/TSX detection gets wrong. File paths
+(`crypto.shakepay_csv_path`, `stocks.holdings_csv_path`,
+`stocks.cash_csv_path`, `stocks.exports_dir`, `metals.purchases_csv_path`)
+can be overridden but default to the files below inside `data/`. The legacy
+`data_sources` shape (single `ledger_address`) and `cash.chequing_cad` still
+load.
 
-### Files the app maintains for you
+### Files
 
-- **`state.json`** — cash balance, watchlist, crypto adjustments (edited via
-  Manage Data).
+- **`exports/wealthsimple/*.csv`** — every raw Wealthsimple activity export
+  you've imported (the source of truth for stocks and cash; keep them).
+- **`shakepay.csv`** — latest Shakepay crypto export: cost basis (`Buy`
+  rows), coins still on Shakepay, and withdrawal addresses (`Send` rows).
+- **`ws_holdings.csv`** — derived stock holdings
+  (`account,symbol,shares,book_cost_cad`, Yahoo symbols like `VFV.TO`).
+  Editable in-app, replaced on the next import.
+- **`ws_cash.csv`** — derived cash per Wealthsimple account. Accounts
+  missing from the newest export are kept but flagged stale and excluded.
+- **`metals_purchases.csv`** — hand-kept metal log, one row per purchase:
+  `date,metal,ounces,total_cost_cad,source,item`. `ounces` is fine metal
+  content (an 80% silver 1967 dollar is 0.6 oz); a gift's cost is its market
+  value on the day received.
+- **`state.json`** — other cash, watchlist, crypto adjustments.
 - **`transactions.csv`** — the buy ledger written by "Record a buy":
   `date,asset_class,symbol,quantity,price_cad,total_cad,account,note`.
-- **`ws_holdings.csv`** — stock holdings (`account,symbol,shares,book_cost_cad`,
-  Yahoo symbols like `VFV.TO`). Editable in-app, or regenerated from a
-  Wealthsimple activity export upload.
-- **`shakepay.csv`** — Shakepay transactions export, uploaded in-app; `Buy`
-  rows provide BTC/ETH cost basis.
-- **`metals_purchases.csv`** — physical metal purchase log:
-  `date,metal,ounces,total_cost_cad,source` (`metal` is `gold`/`silver`).
 
 Every save backs the previous file up as `.bak`.
 
@@ -99,11 +128,11 @@ Every save backs the previous file up as `.bak`.
 
 | Asset | Balance | Price / changes | Cost basis |
 |---|---|---|---|
-| BTC | Blockstream (sum over `btc_addresses`) + manual adjustment | CoinGecko (24h change) | Shakepay CSV + adjustments |
-| ETH + stETH | Blockscout (ETH + Lido stETH token balance) + manual adjustment | CoinGecko (24h change) | Shakepay CSV + adjustments |
-| Stocks/ETFs | holdings CSV | Yahoo Finance (day + overnight from open/prev close) | holdings CSV |
+| BTC | Blockstream (Shakepay send addresses + `btc_addresses`) + still on Shakepay + manual adjustment | CoinGecko (24h change) | Shakepay CSV + adjustments |
+| ETH + stETH | Blockscout (ETH + Lido stETH token balance) + still on Shakepay + manual adjustment | CoinGecko (24h change) | Shakepay CSV + adjustments |
+| Stocks/ETFs | rebuilt from Wealthsimple exports | Yahoo Finance (day + overnight from open/prev close) | rebuilt from exports (average cost) |
 | Gold/Silver | purchases CSV | gold-api.com spot × Frankfurter USD/CAD; day change from GC=F/SI=F futures | purchases CSV |
-| Cash | state.json | — | — |
+| Cash | Wealthsimple exports + manual "other cash" | — | — |
 
 All external APIs are free and keyless.
 
@@ -111,5 +140,6 @@ All external APIs are free and keyless.
 line up only if all coins were bought on Shakepay and withdrawn to the
 configured addresses. Use crypto adjustments for anything else.
 
-TODO — full xpub/zpub derivation would cover unknown change addresses; the
-current mitigation is listing addresses explicitly in `btc_addresses`.
+TODO — full xpub/zpub derivation would cover addresses no Shakepay send
+points to (change, coins received elsewhere); until then list those in
+`btc_addresses`.

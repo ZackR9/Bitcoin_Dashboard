@@ -1,24 +1,30 @@
+"""Wealthsimple positions and cash for the app.
+
+ws_holdings.csv and ws_cash.csv are derived files: rebuilt from every raw
+activity export archived under exports/wealthsimple/ (see ws_export.py for
+how overlapping exports are merged). ws_holdings.csv stays hand-editable and
+'Record a buy' still updates it; the next rebuild replaces it with whatever
+the exports say, which by then includes that buy.
+"""
+
 import os
 import shutil
 
 import pandas as pd
 import streamlit as st
 
-HOLDINGS_COLUMNS = ["account", "symbol", "shares", "book_cost_cad"]
+from sources import ws_export
 
-# Wealthsimple export column names drift between account types and app versions,
-# so each field is matched against several candidates (compared lowercased).
-EXPORT_COLUMN_CANDIDATES = {
-    "symbol": ["symbol", "ticker"],
-    "quantity": ["quantity", "shares", "qty"],
-    "type": ["transaction", "transaction type", "type", "activity", "activity type"],
-    "amount": ["amount", "net amount", "total amount", "book value", "book cost", "market value"],
-    "date": ["date", "trade date", "process date", "transaction date"],
-    "account": ["account", "account type", "account number"],
-}
+HOLDINGS_COLUMNS = ws_export.HOLDINGS_COLUMNS
+CASH_COLUMNS = ws_export.CASH_COLUMNS
 
 
-# --- Holdings CSV (source of truth, user-maintained) ---
+def _backup(path):
+    if os.path.exists(path):
+        shutil.copy2(path, path + ".bak")
+
+
+# --- Holdings CSV ---
 def load_holdings(csv_path):
     if not csv_path or not os.path.exists(csv_path):
         return None
@@ -35,77 +41,49 @@ def load_holdings(csv_path):
 
 
 def save_holdings(df, csv_path):
-    if os.path.exists(csv_path):
-        shutil.copy2(csv_path, csv_path + ".bak")
+    _backup(csv_path)
     df.to_csv(csv_path, index=False)
 
 
-# --- Wealthsimple export parsing ---
-def _match_columns(df):
-    lower = {c.lower().strip(): c for c in df.columns}
-    matched = {}
-    for field, candidates in EXPORT_COLUMN_CANDIDATES.items():
-        for cand in candidates:
-            if cand in lower:
-                matched[field] = lower[cand]
-                break
-    return matched
-
-
-def parse_export(uploaded_file):
-    """Parse a Wealthsimple activity export into holdings rows.
-
-    Returns (holdings_df, error). Buys accumulate shares and book cost; sells
-    reduce book cost at the running average (ACB), matching how the holdings
-    CSV is meant to be maintained."""
+# --- Cash CSV (balances per WS account) ---
+def load_cash(csv_path):
+    """Current cash accounts as a DataFrame, or None if never imported."""
+    if not csv_path or not os.path.exists(csv_path):
+        return None
     try:
-        df = pd.read_csv(uploaded_file)
+        df = pd.read_csv(csv_path)
+        df["current"] = df["current"].astype(str).str.lower() == "true"
+        return df
     except Exception as e:
-        return None, f"Could not read the uploaded file as CSV: {e}"
+        st.error(f"Could not read Wealthsimple cash CSV: {e}")
+        return None
 
-    cols = _match_columns(df)
-    required = ["symbol", "quantity", "type", "amount"]
-    missing = [f for f in required if f not in cols]
-    if missing:
-        return None, (
-            f"Could not identify columns for: {missing}. "
-            f"Columns found in file: {list(df.columns)}"
-        )
 
-    if "date" in cols:
-        df[cols["date"]] = pd.to_datetime(df[cols["date"]], errors="coerce")
-        df = df.sort_values(cols["date"])
+# --- Rebuild from archived exports ---
+def archive_upload(uploaded_file, exports_dir):
+    """Save an uploaded export into the archive; returns (archived_path or
+    None if it was a duplicate, error)."""
+    os.makedirs(exports_dir, exist_ok=True)
+    tmp = os.path.join(exports_dir, ".upload.tmp")
+    with open(tmp, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    try:
+        return ws_export.store_export(tmp, exports_dir), None
+    except ValueError as e:
+        return None, str(e)
+    finally:
+        os.remove(tmp)
 
-    positions = {}
-    for _, row in df.iterrows():
-        tx_type = str(row[cols["type"]]).lower()
-        is_buy = "buy" in tx_type
-        is_sell = "sell" in tx_type
-        if not (is_buy or is_sell):
-            continue
-        symbol = str(row[cols["symbol"]]).strip()
-        if not symbol or symbol.lower() == "nan":
-            continue
-        account = str(row[cols["account"]]).strip() if "account" in cols else "UNKNOWN"
-        qty = abs(pd.to_numeric(row[cols["quantity"]], errors="coerce"))
-        amount = abs(pd.to_numeric(row[cols["amount"]], errors="coerce"))
-        if pd.isna(qty) or qty == 0:
-            continue
-        pos = positions.setdefault((account, symbol), {"shares": 0.0, "book_cost_cad": 0.0})
-        if is_buy:
-            pos["shares"] += qty
-            pos["book_cost_cad"] += 0 if pd.isna(amount) else amount
-        elif pos["shares"] > 0:
-            sold = min(qty, pos["shares"])
-            pos["book_cost_cad"] -= pos["book_cost_cad"] / pos["shares"] * sold
-            pos["shares"] -= sold
 
-    rows = [
-        {"account": account, "symbol": symbol, "shares": p["shares"],
-         "book_cost_cad": round(p["book_cost_cad"], 2)}
-        for (account, symbol), p in positions.items()
-        if p["shares"] > 1e-9
-    ]
-    if not rows:
-        return None, "No buy/sell rows with a symbol were found in the file."
-    return pd.DataFrame(rows, columns=HOLDINGS_COLUMNS), None
+def rebuild(exports_dir, overrides=None):
+    """ws_export.rebuild over every archived export, or (None, errors)."""
+    exports, errors = ws_export.read_dir(exports_dir)
+    if not exports:
+        return None, errors or ["No Wealthsimple exports archived yet."]
+    return ws_export.rebuild(exports, overrides), errors
+
+
+def apply_rebuild(result, holdings_path, cash_path):
+    """Write the rebuilt holdings + cash (previous files backed up as .bak)."""
+    ws_export.write_csv(holdings_path, result["holdings"], HOLDINGS_COLUMNS)
+    ws_export.write_csv(cash_path, result["cash"], CASH_COLUMNS)

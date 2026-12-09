@@ -4,7 +4,9 @@ import shutil
 import pandas as pd
 import streamlit as st
 
-PURCHASE_COLUMNS = ["date", "metal", "ounces", "total_cost_cad", "source"]
+# ounces = fine metal content (troy oz), not gross coin weight. item is an
+# optional free-text description (e.g. "1 oz 2024 Maple Leaf").
+PURCHASE_COLUMNS = ["date", "metal", "ounces", "total_cost_cad", "source", "item"]
 
 
 def load_purchases(csv_path):
@@ -17,8 +19,10 @@ def load_purchases(csv_path):
         if missing:
             st.error(f"Metals CSV is missing columns: {missing}")
             return None
-        df["date"] = pd.to_datetime(df["date"])
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
         df["metal"] = df["metal"].str.lower().str.strip()
+        for col in ("ounces", "total_cost_cad"):
+            df[col] = pd.to_numeric(df[col], errors="coerce")
         return df
     except Exception as e:
         st.error(f"Could not read metals CSV: {e}")
@@ -32,7 +36,9 @@ def save_purchases(df, csv_path):
 
 
 def summarize(purchases):
-    """{metal: {'ounces': .., 'cost_cad': .., 'avg_cost_per_oz': ..}} per metal held."""
+    """{metal: {'ounces', 'cost_cad', 'avg_cost_per_oz', 'missing_cost_rows'}}
+    per metal held. Rows without a cost add ounces but no cost, so they're
+    counted to flag the understated ACB rather than silently treated as free."""
     summary = {}
     for metal, group in purchases.groupby("metal"):
         ounces = group["ounces"].sum()
@@ -41,5 +47,6 @@ def summarize(purchases):
             "ounces": ounces,
             "cost_cad": cost,
             "avg_cost_per_oz": cost / ounces if ounces > 0 else 0,
+            "missing_cost_rows": int(group["total_cost_cad"].isna().sum()),
         }
     return summary

@@ -30,6 +30,7 @@ def load():
 
     api = raw.get("api_settings", {})
     crypto = raw.get("crypto", {})
+    stocks = raw.get("stocks", {})
     # Legacy pre-aggregator config shape ("data_sources") still maps in so an
     # existing config.json keeps working.
     legacy = raw.get("data_sources", {})
@@ -47,11 +48,19 @@ def load():
             crypto.get("shakepay_csv_path") or legacy.get("shakepay_csv_path"),
             "shakepay.csv",
         ),
+        # Extra addresses on top of the ones read from the Shakepay export's
+        # Send rows (assets.py merges both), e.g. coins received elsewhere.
         "btc_addresses": btc_addresses,
         "eth_address": crypto.get("eth_address", ""),
         "stocks_holdings_csv_path": _resolve(
-            raw.get("stocks", {}).get("holdings_csv_path"), "ws_holdings.csv"
+            stocks.get("holdings_csv_path"), "ws_holdings.csv"
         ),
+        "ws_cash_csv_path": _resolve(stocks.get("cash_csv_path"), "ws_cash.csv"),
+        # Raw Wealthsimple exports; holdings + cash are rebuilt from all of them.
+        "ws_exports_dir": _resolve(stocks.get("exports_dir"), os.path.join("exports", "wealthsimple")),
+        # {WS symbol: Yahoo symbol} for the rare ticker the US/.TO detection
+        # gets wrong (e.g. a TSX Venture listing: {"ABC": "ABC.V"}).
+        "symbol_overrides": stocks.get("symbol_overrides", {}),
         "metals_purchases_csv_path": _resolve(
             raw.get("metals", {}).get("purchases_csv_path"), "metals_purchases.csv"
         ),

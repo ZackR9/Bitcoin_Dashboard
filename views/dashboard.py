@@ -52,7 +52,7 @@ if not summary["allocation"].empty:
         )
         .properties(height=180)
     )
-    st.altair_chart(allocation_chart, use_container_width=True)
+    st.altair_chart(allocation_chart, width="stretch")
 
 # --- Watchlist ---
 st.subheader("Watchlist")
@@ -113,7 +113,7 @@ def show_table(items, key, drop_columns=()):
     df = to_rows(items)
     event = st.dataframe(
         df,
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={**COLUMN_CONFIG, **{c: None for c in drop_columns}},
         on_select="rerun",

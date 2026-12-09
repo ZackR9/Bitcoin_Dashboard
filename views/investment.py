@@ -103,7 +103,7 @@ if asset["kind"] != "cash":
             )
             .properties(height=300)
         )
-        st.altair_chart(chart, use_container_width=True)
+        st.altair_chart(chart, width="stretch")
         st.caption(f"Prices in {currency_note}.")
 
 # --- About ---
@@ -171,13 +171,40 @@ if not asset["watch_only"]:
     elif asset["kind"] != "cash":
         st.info("Cost basis unknown, so this asset is excluded from P&L totals.")
 
+    if asset["kind"] == "cash":
+        accounts = asset["extra"].get("accounts") or []
+        if accounts:
+            st.dataframe(
+                pd.DataFrame(accounts), hide_index=True, width="stretch",
+                column_config={
+                    "account_id": None,
+                    "balance_cad": st.column_config.NumberColumn("Balance (CAD)", format="$%.2f"),
+                    "as_of": "As of",
+                },
+            )
+        for s in asset["extra"].get("stale") or []:
+            st.caption(
+                f"Excluded: {s['account']} — last seen in an export dated {s['as_of']} "
+                f"({cad(s['balance_cad'])}). See Manage Data → Cash."
+            )
+
+    if asset["kind"] == "metal" and asset["extra"].get("missing_cost_rows"):
+        st.warning(
+            f"{asset['extra']['missing_cost_rows']} purchase row(s) have no cost, so book "
+            "cost and ACB are understated. Fill them in on Manage Data → Metals."
+        )
+
     if asset["kind"] == "crypto":
         extra = asset["extra"]
         parts = []
         if extra.get("onchain") is not None:
-            parts.append(f"on-chain {extra['onchain']:.6f}")
+            parts.append(
+                f"on-chain {extra['onchain']:.6f} ({extra.get('addresses', 0)} addresses)"
+            )
         if extra.get("steth") is not None:
             parts.append(f"Lido stETH {extra['steth']:.6f} (rebases with staking rewards)")
+        if extra.get("on_shakepay"):
+            parts.append(f"still on Shakepay {extra['on_shakepay']:.6f}")
         adj = extra.get("adjustment") or {}
         if adj.get("quantity"):
             parts.append(f"manual adjustment {adj['quantity']:.6f}")
@@ -214,7 +241,7 @@ if not asset["watch_only"] and asset["kind"] != "cash":
         mine = tx[tx["symbol"] == asset["symbol"]]
         if not mine.empty:
             st.write("**Recorded buys for this asset:**")
-            st.dataframe(mine, use_container_width=True, hide_index=True)
+            st.dataframe(mine, width="stretch", hide_index=True)
 
 # --- Record a buy ---
 if asset["kind"] != "cash":
