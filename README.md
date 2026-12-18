@@ -17,6 +17,12 @@ Pages, in three sidebar sections:
 - **Holdings** — every position grouped by asset class: quantity, price,
   today's change, value, weight, gain, distance from the 52-week high and a
   3-month trend. Click a row for its details.
+- **History** — every buy and sell across all asset classes, newest first,
+  from the Wealthsimple exports, the Shakepay export (plus rewards and
+  transfers to your wallet, off by default), the metals log and recorded
+  buys. Filter by period, type, class or text; totals bought/sold; a monthly
+  bought-vs-sold chart by class; same-day trades combined (toggle); CSV
+  download. Click a row for that asset.
 - **Plan & rebalance** — set a target split between asset classes, see the
   drift, split a contribution so it closes the gaps, and get rules-based
   ideas (dips, run-ups, off-target classes). Ideas are prompts, not advice.
@@ -48,10 +54,10 @@ Text colour always means the same thing, and a sign, word or icon says it too:
 
 | Colour | Meaning |
 |---|---|
-| Green | a gain or rise; a class within 2 pts of target; an export under 2 weeks old |
+| Green | a gain or rise; a class within 2 pts of target; an export under 2 weeks old; a crypto reward in History |
 | Red | a loss or fall; a holding 10%+ below its 52-week high (a dip); an export over 30 days old |
-| Blue | a class under its target, i.e. where new money goes |
-| Orange | a class over its target; an export 2–4 weeks old; a data warning |
+| Blue | a class under its target, i.e. where new money goes; a buy in History |
+| Orange | a class over its target; an export 2–4 weeks old; a data warning; a sale in History |
 | Violet | the watchlist |
 
 Moves that round to zero (±0.05) stay uncoloured. Asset classes keep their own

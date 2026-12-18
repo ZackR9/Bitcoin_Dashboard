@@ -476,6 +476,34 @@ def ranked_bars(df, by_class=True, height=None):
     return (bars + labels).properties(height=height)
 
 
+def flow_bars(df, height=260):
+    """Money in and out per month. df: month (first of month), asset_class,
+    amount (bought positive, sold negative). Class-stacked bars, purchases
+    above the zero rule and sales below, with 2px surface gaps."""
+    classes = list(df["asset_class"])
+    y_max = df.groupby("month")["amount"].apply(lambda s: s.clip(lower=0).sum()).max() if len(df) else 0
+    data = df.assign(
+        class_order=df["asset_class"].map(class_sort_key),
+        flow=df["amount"].map(lambda v: "Bought" if v >= 0 else "Sold"),
+    )
+    bars = alt.Chart(data).mark_bar(stroke=chrome("surface"), strokeWidth=2).encode(
+        x=alt.X("yearmonth(month):T", title=None,
+                axis=alt.Axis(grid=False, format="%b %Y", labelOverlap=True, labelAngle=0)),
+        y=alt.Y("sum(amount):Q", title=None, axis=_money_axis(y_max)),
+        color=alt.Color("asset_class:N", scale=class_scale(classes), title=None,
+                        legend=alt.Legend(orient="top", direction="horizontal", symbolType="square")),
+        order=alt.Order("class_order:Q"),
+        tooltip=[
+            alt.Tooltip("yearmonth(month):T", title="Month", format="%B %Y"),
+            alt.Tooltip("asset_class:N", title="Class"),
+            alt.Tooltip("flow:N", title="Side"),
+            alt.Tooltip("sum(amount):Q", title="Amount (CAD)", format="$,.2f"),
+        ],
+    )
+    zero = alt.Chart(pd.DataFrame({"zero": [0]})).mark_rule(color=chrome("axis"), strokeWidth=1).encode(y="zero:Q")
+    return alt.layer(bars, zero).properties(height=height)
+
+
 # --- Layout helpers ---
 def page_header(title, subtitle=None):
     st.title(title)
@@ -493,12 +521,12 @@ def table_height(n_rows, max_rows=None):
     return ROW_PX * (shown + 1) + 3
 
 
-def legend_table(rows, show_target=False):
+def legend_table(rows, show_target=False, value_label="Value"):
     """Legend + figures for a part-to-whole chart, as a compact HTML table.
     rows: dicts with color, label, value, share (0-1) and optional target (%),
     drift (pts) and drift_tone. Labels stay in the theme's ink (the swatch
     carries the class colour); only the drift figure wears a status tone."""
-    head = "<th></th><th>Value</th><th>Share</th>"
+    head = f"<th></th><th>{value_label}</th><th>Share</th>"
     if show_target:
         head += "<th>Target</th><th>Drift</th>"
     body = []

@@ -184,7 +184,7 @@ def merge(exports):
 
 
 # --- Rebuild ---
-def _account_labels(rows):
+def account_labels(rows):
     """account_id -> display label: account_name when an export provides one
     (Savings), else account_type (TFSA, FHSA, Chequing). Duplicate labels get
     the id's last 4 characters so two Chequing accounts stay distinct."""
@@ -212,7 +212,7 @@ def rebuild(exports, overrides=None):
       missing from the newest export are marked current=False (stale)."""
     rows, report = merge(exports)
     symbols = yahoo_symbols(rows, overrides)
-    labels = _account_labels(rows)
+    labels = account_labels(rows)
     warnings = []
 
     positions = {}

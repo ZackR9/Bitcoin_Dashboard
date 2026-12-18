@@ -15,6 +15,7 @@ pages = st.navigation({
     "Portfolio": [
         overview,
         st.Page("views/holdings.py", title="Holdings", icon=":material/account_balance_wallet:"),
+        st.Page("views/history.py", title="History", icon=":material/swap_vert:"),
         st.Page("views/plan.py", title="Plan & rebalance", icon=":material/balance:"),
         st.Page("views/tax.py", title="Tax", icon=":material/receipt_long:"),
         # Reached by selecting an asset anywhere (or ?asset=<id>); not in the menu.
