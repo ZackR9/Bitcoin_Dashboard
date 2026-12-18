@@ -5,22 +5,57 @@ Multi-page Streamlit app aggregating all investments, CAD-first: cash
 (bought on Shakepay, held on Ledger), ETH staked via Lido (stETH), and physical
 gold/silver.
 
-Pages:
+Pages, in three sidebar sections:
 
-- **Dashboard** — total value / invested / P&L, allocation chart, and the
-  watchlist: every holding (plus watch-only tickers) with price, **Day %**
-  (since today's open), **Overnight %** (open vs yesterday's close), 24h % for
-  crypto, value, P&L and weight. Click a row to open the investment view.
-- **Investment** — per-asset detail: price, changes, history chart
-  (1D/1W/1M/1Y/Max), asset info, your position (avg buy price, book cost,
-  unrealized P&L), tax notes, and **Record a buy** — time-stamps
-  date/price/quantity into the transactions ledger (your tax record) *and*
-  updates holdings.
-- **Manage Data** — everything editable from any device: one uploader for all
-  exports, cash, holdings table, metal purchases, crypto adjustments,
-  watchlist, transactions ledger.
+**Portfolio**
+
+- **Overview** — portfolio value, all-time earnings, net deposits and
+  unrealized gain; a performance chart with a **Balance / Earnings** toggle
+  (1M to All: value vs. net deposits, rebuilt day by day from your exports);
+  allocation as a donut by asset class, or ranked bars by holding or account;
+  today's biggest movers by dollar impact; and the top ideas.
+- **Holdings** — every position grouped by asset class: quantity, price,
+  today's change, value, weight, gain, distance from the 52-week high and a
+  3-month trend. Click a row for its details.
+- **Plan & rebalance** — set a target split between asset classes, see the
+  drift, split a contribution so it closes the gaps, and get rules-based
+  ideas (dips, run-ups, off-target classes). Ideas are prompts, not advice.
 - **Tax** — capital-property summary (crypto + metals), per-asset ACB/gain, and
   the buy ledger. TFSA/FHSA holdings are tax-sheltered and excluded.
+- **Asset details** (opened from any table) — price chart (1D to Max) with
+  your average cost, trend stats, about info, your position, tax notes, and
+  **Record a buy**: time-stamps date/price/quantity into the transactions
+  ledger (your tax record) *and* updates holdings.
+
+**Markets**
+
+- **Watchlist** — market tiles (TSX, S&P 500, Nasdaq, Bitcoin, gold, USD/CAD)
+  and the tickers you watch (optionally with your holdings): today, 1W, 1M,
+  YTD, 1Y, distance from the 52-week high and a 3-month trend.
+- **Explore** — search any stock, ETF, fund or coin, browse top gainers,
+  losers, most active and trending crypto, preview one, add it to the
+  watchlist.
+
+**Data**
+
+- **Manage data** — everything editable from any device: one uploader for all
+  exports, cash, holdings, crypto adjustments, metal purchases, buy ledger,
+  settings.
+
+Light/dark theme follows the device (colours in `.streamlit/config.toml`).
+
+Text colour always means the same thing, and a sign, word or icon says it too:
+
+| Colour | Meaning |
+|---|---|
+| Green | a gain or rise; a class within 2 pts of target; an export under 2 weeks old |
+| Red | a loss or fall; a holding 10%+ below its 52-week high (a dip); an export over 30 days old |
+| Blue | a class under its target, i.e. where new money goes |
+| Orange | a class over its target; an export 2–4 weeks old; a data warning |
+| Violet | the watchlist |
+
+Moves that round to zero (±0.05) stay uncoloured. Asset classes keep their own
+chart colours everywhere (blue stocks, orange crypto, teal cash, gold metals).
 
 ## Running
 
@@ -37,7 +72,8 @@ dashboard come back automatically after every reboot.
 
 All user data lives in `./data` (mounted at `/data` in the container), so the
 image itself contains no personal information and edits persist across
-rebuilds.
+rebuilds. The container runs on `America/Toronto` time (`TZ` in
+`docker-compose.yml`) so "today" (buy dates, tax year, history) is your day.
 
 ### Local (development)
 
@@ -66,6 +102,13 @@ settlement day, newer ones by trade day), so never delete
 `data/exports/wealthsimple/`. Bitcoin/Ethereum addresses, coins still on
 Shakepay and crypto cost basis all come from the Shakepay export. Only
 metals and "other cash" are entered by hand.
+
+**Why exports instead of a live connection?** Neither service offers a
+personal API. Wealthsimple's only route is its private app API: unofficial,
+needs your password and 2FA, grants trading access, and breaks without
+notice. Shakepay has none. An export takes a minute and keeps credentials
+out of the app; everything else (prices, FX, on-chain balances, history,
+names, market data) is fetched live.
 
 ## Phone access (Tailscale)
 
@@ -118,23 +161,35 @@ load.
   `date,metal,ounces,total_cost_cad,source,item`. `ounces` is fine metal
   content (an 80% silver 1967 dollar is 0.6 oz); a gift's cost is its market
   value on the day received.
-- **`state.json`** — other cash, watchlist, crypto adjustments.
+- **`state.json`** — other cash, watchlist, crypto adjustments, untracked
+  cash accounts, target allocation.
 - **`transactions.csv`** — the buy ledger written by "Record a buy":
   `date,asset_class,symbol,quantity,price_cad,total_cad,account,note`.
+- **`chain_cache.json`** — last good on-chain balance per address, used when
+  an explorer is rate-limited or down (the page says so). Safe to delete.
 
-Every save backs the previous file up as `.bak`.
+Every save backs the previous file up as `.bak` (except the cache).
 
 ## Where each number comes from
 
 | Asset | Balance | Price / changes | Cost basis |
 |---|---|---|---|
 | BTC | Blockstream (Shakepay send addresses + `btc_addresses`) + still on Shakepay + manual adjustment | CoinGecko (24h change) | Shakepay CSV + adjustments |
-| ETH + stETH | Blockscout (ETH + Lido stETH token balance) + still on Shakepay + manual adjustment | CoinGecko (24h change) | Shakepay CSV + adjustments |
-| Stocks/ETFs | rebuilt from Wealthsimple exports | Yahoo Finance (day + overnight from open/prev close) | rebuilt from exports (average cost) |
+| ETH + stETH | Blockscout JSON-RPC, one batched request for every address (ETH balance + Lido stETH `balanceOf`) + still on Shakepay + manual adjustment | CoinGecko (24h change) | Shakepay CSV + adjustments |
+| Stocks/ETFs | rebuilt from Wealthsimple exports | Yahoo Finance (today = vs previous close) | rebuilt from exports (average cost) |
 | Gold/Silver | purchases CSV | gold-api.com spot × Frankfurter USD/CAD; day change from GC=F/SI=F futures | purchases CSV |
 | Cash | Wealthsimple exports + manual "other cash" | — | — |
 
-All external APIs are free and keyless.
+**History** (Overview chart) replays the exports, the Shakepay export and the
+metals log day by day against Yahoo daily closes (stocks, BTC-CAD/ETH-CAD,
+GC=F/SI=F, USD/CAD); today's point is the live value. **Earnings** = value −
+net deposits. **Explore** uses Yahoo search and screeners plus CoinGecko
+search and trending.
+
+All external APIs are free and keyless. Prices refresh every
+`refresh_interval` (default 5 min); on-chain balances every 15 min, since
+Blockscout's keyless tier allows only 10 requests an hour. **Refresh now** in
+the sidebar forces both.
 
 ⚠️ On-chain balances and Shakepay cost basis are independent sources: numbers
 line up only if all coins were bought on Shakepay and withdrawn to the

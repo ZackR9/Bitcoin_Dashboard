@@ -6,6 +6,9 @@ services:
       - "8501:8501"
     volumes:
       - ./data:/data
+    environment:
+      # Local time for "today": buy dates, the tax year, the portfolio history.
+      TZ: America/Toronto
     # Comes back up whenever Docker Desktop starts (enable "Start Docker Desktop
     # when you sign in to your computer" in Docker Desktop settings).
     restart: unless-stopped

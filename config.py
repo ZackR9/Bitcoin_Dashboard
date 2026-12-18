@@ -68,3 +68,7 @@ def load():
 
 
 REFRESH_INTERVAL = load()["refresh_interval"]
+# On-chain balances only change when coins move, and the free explorers
+# throttle hard, so they're re-checked less often than prices (Refresh now in
+# the sidebar forces it).
+BALANCE_TTL = max(REFRESH_INTERVAL, 15 * 60)

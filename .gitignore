@@ -11,4 +11,5 @@ __pycache__/
 config.json
 state.json
 state.json.bak
+chain_cache.json
 data/

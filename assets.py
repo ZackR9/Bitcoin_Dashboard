@@ -1,9 +1,8 @@
 """Unified asset model: one record per investment across all classes.
 
-Both the dashboard watchlist and the per-investment view consume the records
-built here; portfolio.summarize consumes them via to_classes(). Keeps the
-existing conventions: fail-soft (missing data -> None), cost_cad=None means
-"valued but excluded from P&L".
+Every view consumes the records built here; portfolio.summarize consumes them
+via to_classes(). Keeps the existing conventions: fail-soft (missing data ->
+None), cost_cad=None means "valued but excluded from P&L".
 """
 
 import streamlit as st
@@ -18,10 +17,11 @@ CLASS_METALS = "Metals"
 CLASS_CASH = "Cash"
 
 COIN_META = {
-    "bitcoin": {"symbol": "BTC", "name": "Bitcoin"},
-    "ethereum": {"symbol": "ETH", "name": "Ethereum (incl. stETH)"},
+    "bitcoin": {"symbol": "BTC", "name": "Bitcoin", "yahoo": "BTC-CAD"},
+    "ethereum": {"symbol": "ETH", "name": "Ethereum (incl. stETH)", "yahoo": "ETH-CAD"},
 }
 METAL_API_SYMBOLS = {"gold": "XAU", "silver": "XAG"}
+CAD_SUFFIXES = (".TO", ".V", ".NE", ".CN")
 
 
 def pct(new, old):
@@ -38,10 +38,24 @@ def _asset(**kw):
         "account": None, "quantity": None, "unit": None, "cost_cad": None,
         "price_cad": None, "price_usd": None, "value_cad": 0.0,
         "change_intraday_pct": None, "change_overnight_pct": None,
-        "change_24h_pct": None, "watch_only": False, "extra": {},
+        "change_24h_pct": None,
+        # Change vs the previous close (24h for crypto) and what it means in
+        # CAD for the position: feeds the portfolio's "today" figure.
+        "change_day_pct": None, "change_day_cad": None,
+        # Yahoo symbol for daily-close history (trend stats, sparklines).
+        "history_symbol": None,
+        "watch_only": False, "extra": {},
     }
     base.update(kw)
     return base
+
+
+def _day_change(a):
+    """Fill change_day_cad from change_day_pct for held, priced assets."""
+    p = a["change_day_pct"]
+    if p is not None and a["value_cad"] and not a["watch_only"] and p > -100:
+        a["change_day_cad"] = a["value_cad"] - a["value_cad"] / (1 + p / 100)
+    return a
 
 
 # --- Crypto ---
@@ -56,18 +70,6 @@ def crypto_addresses(cfg):
     return btc, tuple(eth.values())
 
 
-def _eth_balances(addresses):
-    """(eth, steth) summed over addresses; each None when every fetch failed."""
-    eth = steth = None
-    for address in addresses:
-        e, s = ethereum.get_balances(address)
-        if e is not None:
-            eth = (eth or 0) + e
-        if s is not None:
-            steth = (steth or 0) + s
-    return eth, steth
-
-
 def _build_crypto(cfg, state, out):
     adjustments = state["crypto_adjustments"]
     watch_ids = [
@@ -80,8 +82,8 @@ def _build_crypto(cfg, state, out):
 
     sp_path = cfg["shakepay_csv_path"]
     btc_addresses, eth_addresses = crypto_addresses(cfg)
-    btc_balance = bitcoin.get_balance(btc_addresses)
-    eth_balance, steth_balance = _eth_balances(eth_addresses)
+    btc_balance, btc_complete, btc_stale = bitcoin.get_balance(btc_addresses)
+    eth_balance, steth_balance, eth_complete, eth_stale = ethereum.get_total_balances(eth_addresses)
     # Bought but not yet withdrawn: cost is already in the Shakepay basis, so
     # the coins must count too or P&L understates.
     btc_on_sp = shakepay.get_held_on_shakepay(sp_path, "BTC")
@@ -102,24 +104,27 @@ def _build_crypto(cfg, state, out):
 
     # BTC: on-chain across all addresses + still on Shakepay + manual adjustment.
     adj = adjustments.get("bitcoin", {})
-    fetch_failed = bool(btc_addresses) and btc_balance is None
+    # An address with no live or cached balance leaves the total short: value
+    # what we have, but keep the coin out of P&L (and history residuals)
+    # rather than show a fake loss.
+    fetch_failed = bool(btc_addresses) and not btc_complete
     qty = (btc_balance or 0) + btc_on_sp + adj.get("quantity", 0)
     cad_p, usd_p, chg = coin_price("bitcoin")
-    out.append(_asset(
+    out.append(_day_change(_asset(
         id="crypto:bitcoin", name="Bitcoin", symbol="BTC",
         asset_class=CLASS_CRYPTO, kind="crypto", quantity=qty, unit="BTC",
         cost_cad=crypto_cost(btc_basis, adj, fetch_failed),
         price_cad=cad_p, price_usd=usd_p, value_cad=qty * (cad_p or 0),
-        change_24h_pct=chg,
+        change_24h_pct=chg, change_day_pct=chg, history_symbol="BTC-CAD",
         extra={"coin_id": "bitcoin", "onchain": btc_balance, "on_shakepay": btc_on_sp,
                "addresses": len(btc_addresses), "adjustment": adj,
-               "basis": btc_basis, "fetch_failed": fetch_failed},
-    ))
+               "basis": btc_basis, "fetch_failed": fetch_failed, "stale_since": btc_stale},
+    )))
 
     # ETH: on-chain ETH + stETH (rebases, so balance includes staking rewards)
     # + still on Shakepay + manual adjustment. One row; breakdown kept in extra.
     adj = adjustments.get("ethereum", {})
-    fetch_failed = bool(eth_addresses) and eth_balance is None and steth_balance is None
+    fetch_failed = bool(eth_addresses) and not eth_complete
     qty = (eth_balance or 0) + (steth_balance or 0) + eth_on_sp + adj.get("quantity", 0)
     eth_cad, eth_usd, eth_chg = coin_price("ethereum")
     steth_cad, _, _ = coin_price("staked-ether")
@@ -127,19 +132,20 @@ def _build_crypto(cfg, state, out):
         ((eth_balance or 0) + eth_on_sp + adj.get("quantity", 0)) * (eth_cad or 0)
         + (steth_balance or 0) * (steth_cad or eth_cad or 0)
     )
-    out.append(_asset(
+    out.append(_day_change(_asset(
         id="crypto:ethereum", name="Ethereum (incl. stETH)", symbol="ETH",
         asset_class=CLASS_CRYPTO, kind="crypto", quantity=qty, unit="ETH",
         cost_cad=crypto_cost(eth_basis, adj, fetch_failed),
         price_cad=eth_cad, price_usd=eth_usd, value_cad=value,
-        change_24h_pct=eth_chg,
+        change_24h_pct=eth_chg, change_day_pct=eth_chg, history_symbol="ETH-CAD",
         extra={"coin_id": "ethereum", "onchain": eth_balance, "steth": steth_balance,
                "on_shakepay": eth_on_sp, "addresses": len(eth_addresses),
                "steth_price_cad": steth_cad, "adjustment": adj, "basis": eth_basis,
-               "fetch_failed": fetch_failed},
-    ))
+               "fetch_failed": fetch_failed, "stale_since": eth_stale},
+    )))
 
     # Other coins: held purely via manual adjustments, or watch-only.
+    markets = prices.get_crypto_markets(tuple(c for c in coin_ids if c not in prices.CORE_COINS))
     for coin_id in coin_ids:
         if coin_id in prices.CORE_COINS:
             continue
@@ -147,16 +153,19 @@ def _build_crypto(cfg, state, out):
         qty = adj.get("quantity", 0)
         cad_p, usd_p, chg = coin_price(coin_id)
         meta = COIN_META.get(coin_id, {})
-        out.append(_asset(
+        market = markets.get(coin_id, {})
+        symbol = meta.get("symbol") or market.get("symbol") or coin_id
+        out.append(_day_change(_asset(
             id=f"crypto:{coin_id}",
-            name=meta.get("name", coin_id.replace("-", " ").title()),
-            symbol=meta.get("symbol", coin_id),
-            asset_class=CLASS_CRYPTO, kind="crypto", quantity=qty, unit="coins",
+            name=meta.get("name") or market.get("name") or coin_id.replace("-", " ").title(),
+            symbol=symbol,
+            asset_class=CLASS_CRYPTO, kind="crypto", quantity=qty, unit=symbol,
             cost_cad=adj.get("cost_cad") if adj else None,
             price_cad=cad_p, price_usd=usd_p, value_cad=qty * (cad_p or 0),
-            change_24h_pct=chg, watch_only=not adj,
-            extra={"coin_id": coin_id, "adjustment": adj},
-        ))
+            change_24h_pct=chg, change_day_pct=chg, watch_only=not adj,
+            history_symbol=f"{symbol}-CAD" if market.get("symbol") else None,
+            extra={"coin_id": coin_id, "adjustment": adj, "market": market},
+        )))
 
 
 # --- Stocks/ETFs ---
@@ -172,6 +181,7 @@ def _build_stocks(cfg, state, usd_cad, out):
     if not symbols:
         return
     quotes = prices.get_stock_quotes(symbols)
+    profiles = prices.get_stock_profiles(symbols)
 
     def in_cad(symbol, value):
         q = quotes.get(symbol)
@@ -186,13 +196,19 @@ def _build_stocks(cfg, state, usd_cad, out):
 
     def stock_asset(symbol, **kw):
         q = quotes.get(symbol) or {}
+        profile = profiles.get(symbol) or {}
         price_cad = in_cad(symbol, q.get("price"))
         return _asset(
-            symbol=symbol, name=symbol, asset_class=CLASS_STOCKS, kind="stock",
+            symbol=symbol, name=profile.get("name") or symbol,
+            asset_class=CLASS_STOCKS, kind="stock",
             unit="shares", price_cad=price_cad,
             price_usd=q.get("price") if q.get("currency") == "USD" else None,
             change_intraday_pct=pct(q.get("price"), q.get("open")),
             change_overnight_pct=pct(q.get("open"), q.get("previous_close")),
+            change_day_pct=pct(q.get("price"), q.get("previous_close")),
+            history_symbol=symbol,
+            extra={"currency": q.get("currency"), "type": profile.get("type"),
+                   "sector": profile.get("sector")},
             **kw,
         )
 
@@ -207,7 +223,7 @@ def _build_stocks(cfg, state, usd_cad, out):
                 a["value_cad"] = a["price_cad"] * a["quantity"]
                 # Unpriced rows keep cost None so a failed quote isn't a fake loss.
                 a["cost_cad"] = float(row["book_cost_cad"])
-            out.append(a)
+            out.append(_day_change(a))
 
     for sym in watch_syms:
         if sym in held_syms:
@@ -227,7 +243,7 @@ def _build_metals(cfg, usd_cad, out):
         refs = prices.get_metal_futures_refs(api_symbol) if api_symbol else {}
         if spot_cad is None:
             st.warning(f"No spot price for '{metal_name}'; it is excluded from totals.")
-        out.append(_asset(
+        out.append(_day_change(_asset(
             id=f"metal:{metal_name}", name=metal_name.title(),
             symbol=api_symbol or metal_name, asset_class=CLASS_METALS, kind="metal",
             quantity=pos["ounces"], unit="oz",
@@ -236,13 +252,28 @@ def _build_metals(cfg, usd_cad, out):
             value_cad=pos["ounces"] * spot_cad if spot_cad is not None else 0,
             change_intraday_pct=pct(refs.get("last"), refs.get("open")),
             change_overnight_pct=pct(refs.get("open"), refs.get("previous_close")),
+            change_day_pct=pct(refs.get("last"), refs.get("previous_close")),
+            history_symbol=prices.METAL_FUTURES.get(api_symbol),
             extra={"futures_symbol": prices.METAL_FUTURES.get(api_symbol),
                    "avg_cost_per_oz": pos["avg_cost_per_oz"],
                    "missing_cost_rows": pos["missing_cost_rows"]},
-        ))
+        )))
 
 
 # --- Cash ---
+def tracked_cash_account_ids(cfg, state):
+    """Wealthsimple account ids whose cash counts today: in the newest export
+    and not marked closed/untracked."""
+    closed = set(state.get("closed_cash_accounts") or [])
+    ws = wealthsimple.load_cash(cfg["ws_cash_csv_path"])
+    if ws is None:
+        return ()
+    return tuple(
+        str(r["account_id"]) for _, r in ws.iterrows()
+        if r["current"] and r.get("account_id") not in closed
+    )
+
+
 def cash_accounts(cfg, state):
     """(accounts, stale): current Wealthsimple cash per account (rebuilt from
     the exports) plus the manual 'other cash' figure; stale = accounts only
@@ -273,7 +304,8 @@ def _build_cash(cfg, state, out):
     out.append(_asset(
         id="cash", name="Cash", symbol="CAD", asset_class=CLASS_CASH,
         kind="cash", quantity=cash, unit="CAD", cost_cad=cash, price_cad=1.0,
-        value_cad=cash, extra={"accounts": accounts, "stale": stale},
+        value_cad=cash, change_day_pct=0.0, change_day_cad=0.0,
+        extra={"accounts": accounts, "stale": stale},
     ))
 
 
@@ -289,6 +321,10 @@ def build(cfg):
     return {"assets": out, "state": state, "usd_cad": usd_cad}
 
 
+def held(assets_list):
+    return [a for a in assets_list if not a["watch_only"]]
+
+
 def to_classes(assets_list):
     """Per-asset entries for portfolio.summarize (which aggregates allocation
     by class name); watch-only rows carry no value and are skipped."""
@@ -296,3 +332,31 @@ def to_classes(assets_list):
         {"name": a["asset_class"], "value_cad": a["value_cad"], "cost_cad": a["cost_cad"]}
         for a in assets_list if not a["watch_only"]
     ]
+
+
+def by_account(assets_list):
+    """[(where it's held, value_cad)] largest first: Wealthsimple accounts for
+    stocks and cash, Ledger vs Shakepay for crypto, Physical for metals."""
+    totals = {}
+
+    def add(where, value):
+        if value:
+            totals[where] = totals.get(where, 0.0) + value
+
+    for a in held(assets_list):
+        if a["kind"] == "stock":
+            add(a["account"] or "Wealthsimple", a["value_cad"])
+        elif a["kind"] == "metal":
+            add("Physical metals", a["value_cad"])
+        elif a["kind"] == "cash":
+            for acct in a["extra"].get("accounts") or []:
+                add(acct["account"], acct["balance_cad"])
+        elif a["kind"] == "crypto":
+            q = a["quantity"] or 0
+            on_sp = a["extra"].get("on_shakepay") or 0
+            if q > 0 and on_sp:
+                add("Shakepay", a["value_cad"] * on_sp / q)
+                add("Ledger", a["value_cad"] * (q - on_sp) / q)
+            else:
+                add("Ledger" if a["extra"].get("onchain") else "Crypto (other)", a["value_cad"])
+    return sorted(totals.items(), key=lambda kv: -kv[1])

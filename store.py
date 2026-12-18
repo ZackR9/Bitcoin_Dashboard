@@ -1,13 +1,15 @@
 """Persistence for user-entered state, all under DATA_DIR.
 
 Two files:
-- state.json        cash balance, watchlist, crypto adjustments
+- state.json        other cash, watchlist, crypto adjustments, untracked
+                    accounts, target allocation
 - transactions.csv  the buy ledger (tax record of date/price/quantity)
 
 Every write backs up the previous file as .bak and goes through a temp file so
 a crash mid-write can't corrupt the data.
 """
 
+import copy
 import json
 import os
 import shutil
@@ -34,6 +36,9 @@ DEFAULT_STATE = {
     # Wealthsimple account ids (ws_cash.csv account_id) the user marked closed
     # or not worth tracking: left out of cash and no longer flagged as stale.
     "closed_cash_accounts": [],
+    # Ideal split between asset classes, percent of the portfolio:
+    # {"Stocks/ETFs": 60, "Crypto": 15, "Metals": 10, "Cash": 15}. Empty = unset.
+    "targets": {},
 }
 
 
@@ -52,7 +57,8 @@ def _write_atomic(path, write_fn):
 
 # --- state.json ---
 def load_state():
-    state = dict(DEFAULT_STATE)
+    # Deep copy: the defaults hold lists/dicts that callers mutate in place.
+    state = copy.deepcopy(DEFAULT_STATE)
     if os.path.exists(STATE_PATH):
         try:
             with open(STATE_PATH, "r") as f:

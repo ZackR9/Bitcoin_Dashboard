@@ -40,6 +40,20 @@ def _load(csv_path):
         return None
 
 
+def load_export(csv_path):
+    """The parsed export (DataFrame, Date as datetime) or None. Shared and
+    cached: treat it as read-only."""
+    return _load(csv_path)
+
+
+def export_as_of(csv_path):
+    """Date of the newest row in the export, or None."""
+    df = _load(csv_path)
+    if df is None or df.empty:
+        return None
+    return df["Date"].max().date()
+
+
 def get_cost_basis(csv_path, asset):
     """Cost basis for one asset ('BTC' or 'ETH') from Shakepay buys.
 

@@ -1,0 +1,45 @@
+# App-wide look. Chart colours follow the validated categorical palette used in
+# ui.py (asset classes keep the same colour on every chart, light and dark).
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+baseRadius = "medium"
+showSidebarBorder = true
+metricValueFontWeight = 600
+
+# Palette text colours: :green[...] markdown, badges, alerts and metric deltas
+# use them, and ui.py _TONE_HEX mirrors them for coloured table cells, so keep
+# the two in sync. Light mode is brighter than Streamlit's defaults (which read
+# near-black at table size) while keeping >= 4.5:1 contrast on white and on the
+# grey sidebar; dark mode keeps the defaults.
+
+[theme.light]
+primaryColor = "#257de0"
+chartCategoricalColors = [
+    "#257de0", "#f47230", "#00b894", "#f2a600",
+    "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
+]
+greenTextColor = "#0b7d3e"
+redTextColor = "#c62f3c"
+blueTextColor = "#1f62d6"
+orangeTextColor = "#b85200"
+violetTextColor = "#8240cc"
+grayTextColor = "#686255"
+
+[theme.dark]
+primaryColor = "#338ced"
+chartCategoricalColors = [
+    "#338ced", "#e76624", "#00a888", "#d28e05",
+    "#e24d8b", "#0aac23", "#9887ef", "#eb6263",
+]
+greenTextColor = "#7ed5b0"
+redTextColor = "#f2919a"
+blueTextColor = "#85b8f8"
+orangeTextColor = "#f2a56d"
+violetTextColor = "#bf8ef7"
+grayTextColor = "#b8b3a8"
